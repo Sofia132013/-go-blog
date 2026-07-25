@@ -7,15 +7,17 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
+	"time"
 	"go-blog/model"
 )
 
 
 var allPosts = make(map[string]model.Post)
+var allUsers = make(map[string]model.User)
 
 // mutex protects the map from simultaneous access
 var postsMutex sync.RWMutex 
+var usersMutex sync.RWMutex
 
 // sends any value as a json response
 func writeJSONResponse(w http.ResponseWriter, statusCode int, data any) {
@@ -29,6 +31,65 @@ func writeJSONResponse(w http.ResponseWriter, statusCode int, data any) {
 	}
 }
 
+func RegisterUser(w http.ResponseWriter, r *http.Request) {
+	var user model.User
+	
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&user); err != nil {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+
+	user.Username = strings.TrimSpace(user.Username)
+	user.Email = strings.TrimSpace(user.Email)
+	user.Password = strings.TrimSpace(user.Password)
+
+	if user.Username == "" || user.Email == "" || user.Password == "" {
+		http.Error(w, "Missing required fields", http.StatusBadRequest)
+		return
+	}
+
+	usersMutex.Lock()
+	defer usersMutex.Unlock()
+	
+	if _, exists := allUsers[user.Username]; exists {
+		http.Error(w, "User already exists", http.StatusConflict)
+		return
+	}
+
+	allUsers[user.Username] = user
+	writeJSONResponse(w, http.StatusCreated, user)
+}
+
+func LoginUser(w http.ResponseWriter, r *http.Request) {
+	var loginData model.User
+	
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&loginData); err != nil {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+
+	usersMutex.RLock()
+	user, exists := allUsers[loginData.Username]
+	usersMutex.RUnlock()
+
+	if !exists || user.Password != loginData.Password {
+		http.Error(w, "Invalid username or password", http.StatusUnauthorized)
+		return
+	}
+
+	writeJSONResponse(w, http.StatusOK, map[string]string{
+		"message": "Login successful",
+		"token":   "secrettoken",
+		"username": user.Username,
+		"email": user.Email,
+	})
+}
 
 func CreatePost(w http.ResponseWriter, r *http.Request) {
 
@@ -51,6 +112,7 @@ func CreatePost(w http.ResponseWriter, r *http.Request) {
 	post.Title = strings.TrimSpace(post.Title)
 	post.Content = strings.TrimSpace(post.Content)
 	post.Author = strings.TrimSpace(post.Author)
+	post.CreatedAt = time.Now().Format("2006-01-02 15:04")
 
 	// validate required fields
 	if post.Slug == "" || post.Title == "" || post.Content == "" || post.Author == "" {
@@ -112,18 +174,23 @@ func GetPostBySlug(w http.ResponseWriter, r *http.Request) {
 	postsMutex.RUnlock()
 	
 	if !exists {
-		http.Error(w, "Post not found", http.StatusNotFound)
+		suggestions := findSimilarSlugs(slug)
+		response := model.NotFoundSlug{
+			Error:       "Post not found",
+			Suggestions: suggestions,
+		}
+		writeJSONResponse(w, http.StatusNotFound, response)
 		return
 	}
-
+	
 	writeJSONResponse(w, http.StatusOK, post)
 }
 
 
 func UpdatePost(w http.ResponseWriter, r *http.Request) {
-	slug := r.PathValue("slug")
+	slug := strings.TrimSpace(r.PathValue("slug"))
 
-	var updatedPost model.Post
+	var updatedPost model.UpdatePostRequest
 
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -133,7 +200,6 @@ func UpdatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	
-	updatedPost.Slug = strings.TrimSpace(updatedPost.Slug)
 	updatedPost.Title = strings.TrimSpace(updatedPost.Title)
 	updatedPost.Content = strings.TrimSpace(updatedPost.Content)
 	updatedPost.Author = strings.TrimSpace(updatedPost.Author)
@@ -144,17 +210,24 @@ func UpdatePost(w http.ResponseWriter, r *http.Request) {
 	}
 	// lock the map because i going to replace a value.
 	postsMutex.Lock()
+
+	currentPost, exists := allPosts[slug]
 	
-	if _, exists := allPosts[slug]; !exists {
+	if !exists {
 		postsMutex.Unlock()
 		http.Error(w, "Post not found", http.StatusNotFound)
 		return
 	}
 
-	allPosts[slug] = updatedPost
+	currentPost.Title = updatedPost.Title
+	currentPost.Content = updatedPost.Content
+	currentPost.Tags = updatedPost.Tags
+	currentPost.Author = updatedPost.Author
+
+	allPosts[slug] = currentPost
 	postsMutex.Unlock()
 
-	writeJSONResponse(w, http.StatusOK, updatedPost)
+	writeJSONResponse(w, http.StatusOK, currentPost)
 }
 
 func DeletePost(w http.ResponseWriter, r *http.Request) {
@@ -174,3 +247,97 @@ func DeletePost(w http.ResponseWriter, r *http.Request) {
 
 	writeJSONResponse(w, http.StatusOK, map[string]string{"message": "Post deleted successfully"})
 }
+
+func levenshteinDistance(s1, s2 string) int {
+	
+	// convert strings to  runse to work with unicode characters 
+	r1 := []rune(s1)
+	r2 := []rune(s2)
+
+	// add 1 extra row and column for the empty string case
+	rows := len(r1) + 1
+	cols := len(r2) + 1
+
+
+	// table for storing the distances between prefixes of the two strings
+	table := make([][]int, rows)
+	for i := range table {
+		table[i] = make([]int, cols)
+	}
+
+	// initialize the first row and column of the table
+	for i := 0; i < rows; i++ {
+		table[i][0] = i
+	}
+	for j := 0; j < cols; j++ {
+		table[0][j] = j
+	}
+
+
+	// calculate the distances for each pair of prefixes of the two strings
+	for i := 1; i < rows; i++ {
+		for j := 1; j < cols; j++ {
+			cost := 0
+
+			// if the characters are different, the cost is 1, otherwise it's 0
+			if r1[i-1] != r2[j-1] {
+				cost = 1
+			}
+
+			// cost of deleting 1 character from s1
+			delete := table[i-1][j] + 1
+
+			// cost of inserting 1 character into s1
+			insert := table[i][j-1] + 1
+
+			// cost of replacing 1 character in s1 with a character from s2
+			replace := table[i-1][j-1] + cost
+
+			table[i][j] = min(delete, insert, replace)
+		}
+	}
+	
+	return table[rows-1][cols-1]
+
+}
+
+/* Example of the Levenshtein distance table for the strings "cat" and "cut":
+       ""  c  cu  cut
+""      0  1   2   3
+c       1  0   1   2
+ca      2  1   1   2
+cat     3  2   2   1
+*/
+
+func min(a, b, c int) int {
+
+	smallest := a
+	if b < smallest {
+		smallest = b
+	}
+	if c < smallest {
+		smallest = c
+	}
+	return smallest
+}
+
+
+func findSimilarSlugs(slug string) []string {
+	suggestedSlugs := []string{}
+
+  	postsMutex.RLock()
+
+	for existingSlug := range allPosts {
+		distance := levenshteinDistance(slug, existingSlug)
+		if distance <= 2 {
+			suggestedSlugs = append(suggestedSlugs, existingSlug)
+		}
+	}
+
+	postsMutex.RUnlock()
+	return suggestedSlugs
+}
+
+
+
+
