@@ -15,12 +15,14 @@ POST /register
 POST /login
 POST /posts
 GET /posts
+GET /posts/autocomplete
 GET /posts/{slug}
 PUT /posts/{slug}
 DELETE /posts/{slug}
 ```
 
 - "Did you mean?" suggestions for missing slugs using Levenshtein distance.
+- Slug autocomplete using a Trie.
 
 ## How It Works
 
@@ -40,7 +42,7 @@ http://localhost:3030/posts/first-post
 
 If the post exists, the server returns it as JSON. If the post does not exist, the server returns an error with similar slug suggestions.
 
-Authorization currently works only partially. All users use the same token, so any authorized user can edit any post. This will be fixed later.
+Authorization uses a token returned by the login route. Posts can be updated or deleted only by the user who created them.
 
 ## How to Run
 
@@ -86,11 +88,18 @@ curl -X POST http://localhost:3030/login \
   -d '{"username":"Sofi","email":"sofi@example.com","password":"123456"}'
 ```
 
+Save the returned token:
+
+```bash
+TOKEN="token-sofi@example.com"
+```
+
 Create a new post:
 
 ```bash
 curl -X POST http://localhost:3030/posts \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
   -d '{
     "slug": "first-post",
     "title": "My First Post",
@@ -110,14 +119,20 @@ Get one post by slug:
 
 ```bash
 curl http://localhost:3030/posts/first-post \
-  -H "Authorization: Bearer secrettoken"
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 Test "Did you mean?" suggestions:
 
 ```bash
 curl http://localhost:3030/posts/frst-post \
-  -H "Authorization: Bearer secrettoken"
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Test Trie autocomplete:
+
+```bash
+curl "http://localhost:3030/posts/autocomplete?prefix=fir"
 ```
 
 Update the post:
@@ -125,7 +140,7 @@ Update the post:
 ```bash
 curl -X PUT http://localhost:3030/posts/first-post \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer secrettoken" \
+  -H "Authorization: Bearer $TOKEN" \
   -d '{
     "title": "Updated Post",
     "content": "This post was updated.",
@@ -138,7 +153,37 @@ Delete the post:
 
 ```bash
 curl -X DELETE http://localhost:3030/posts/first-post \
-  -H "Authorization: Bearer secrettoken"
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Test that another user cannot update the post:
+
+```bash
+curl -X POST http://localhost:3030/register \
+  -H "Content-Type: application/json" \
+  -d '{"username":"Anna","email":"anna@example.com","password":"123456"}'
+```
+
+```bash
+OTHER_TOKEN="token-anna@example.com"
+```
+
+```bash
+curl -X PUT http://localhost:3030/posts/first-post \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $OTHER_TOKEN" \
+  -d '{
+    "title": "Wrong Update",
+    "content": "This update should be forbidden.",
+    "tags": ["Technology"],
+    "author": "Anna"
+  }'
+```
+
+Expected result:
+
+```text
+Forbidden
 ```
 
 ## How to Test on the Website
@@ -147,13 +192,17 @@ Start the backend and frontend.
 
 Open the frontend URL shown by Vite in the terminal.
 
-Register in with:
+Register with:
 
 ```text
 abboba / abboba@example.com / 123456
 ```
 
+Then log in with the same email and password.
+
 Create a new post with the `+ Write` button.
+
+The `Edit` button is visible only for posts created by the current logged-in user.
 
 Use the slug search field to search for an existing slug, for example:
 
@@ -165,6 +214,12 @@ Search for a similar but incorrect slug to test suggestions:
 
 ```text
 frst-post
+```
+
+Type only the beginning of a slug to test Trie autocomplete:
+
+```text
+fir
 ```
 
 Use the `Edit` button to update a post.

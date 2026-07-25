@@ -23,6 +23,12 @@ type NotFoundSlugResponse = {
   suggestions: string[]
 }
 
+type RelatedPost = {
+  slug: string
+  title: string
+  similarity: number
+}
+
 type Post = {
   id: number
   slug: string
@@ -77,12 +83,9 @@ const INITIAL_POSTS = [
   },
 ]
 
-type User = { name: string; email: string; password: string }
+type User = { username: string; email: string; password: string }
+type AuthResponse = { token: string; username: string; email: string }
 type View = 'blog' | 'login' | 'register' | 'new-post' | 'edit-post'
-
-const USERS: User[] = [
-  { name: 'Anna Sokolova', email: 'anna@example.com', password: '123456' },
-]
 
 function formatDate(date: Date) {
   return date.toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -136,15 +139,28 @@ function Input({ label, ...props }: { label: string } & React.InputHTMLAttribute
   )
 }
 
-function LoginForm({ onLogin, onSwitch }: { onLogin: (u: User) => void; onSwitch: () => void }) {
+function LoginForm({ onLogin, onSwitch }: { onLogin: (u: User, token: string) => void; onSwitch: () => void }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    const user = USERS.find(u => u.email === email && u.password === password)
-    if (user) { onLogin(user) } else { setError('Incorrect email or password.') }
+    setError('')
+
+    const response = await fetch(`${API_URL}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: '', email, password }),
+    })
+
+    if (!response.ok) {
+      setError('Incorrect email or password.')
+      return
+    }
+
+    const data: AuthResponse = await response.json()
+    onLogin({ username: data.username, email: data.email, password: '' }, data.token)
   }
 
   return (
@@ -168,23 +184,32 @@ function LoginForm({ onLogin, onSwitch }: { onLogin: (u: User) => void; onSwitch
           Register
         </button>
       </p>
-      <p className="text-[11px] text-gray-300 text-center mt-3">anna@example.com / 123456</p>
     </AuthLayout>
   )
 }
 
 function RegisterForm({ onRegister, onSwitch }: { onRegister: (u: User) => void; onSwitch: () => void }) {
-  const [name, setName] = useState('')
+  const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (USERS.find(u => u.email === email)) { setError('Email is already taken.'); return }
     if (password.length < 6) { setError('Password must be at least 6 characters.'); return }
-    const user: User = { name, email, password }
-    USERS.push(user)
+
+    const user: User = { username, email, password }
+    const response = await fetch(`${API_URL}/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(user),
+    })
+
+    if (!response.ok) {
+      setError('Could not create account.')
+      return
+    }
+
     onRegister(user)
   }
 
@@ -196,7 +221,7 @@ function RegisterForm({ onRegister, onSwitch }: { onRegister: (u: User) => void;
       <h2 className="text-xl font-bold text-black mb-1">Register</h2>
       <p className="text-sm text-gray-400 mb-6">Create an author account</p>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-        <Input label="Name" type="text" value={name} onChange={e => setName(e.target.value)} required placeholder="Jane Doe" />
+        <Input label="Username" type="text" value={username} onChange={e => setUsername(e.target.value)} required placeholder="jane" />
         <Input label="Email" type="email" value={email} onChange={e => setEmail(e.target.value)} required placeholder="you@example.com" />
         <Input label="Password" type="password" value={password} onChange={e => setPassword(e.target.value)} required placeholder="at least 6 characters" />
         {error && <p className="text-xs text-red-500">{error}</p>}
@@ -310,12 +335,17 @@ export default function App() {
   const [posts, setPosts] = useState<Post[]>(INITIAL_POSTS)
   const [activeCategory, setActiveCategory] = useState('All')
   const [currentUser, setCurrentUser] = useState<User | null>(null)
+  const [authToken, setAuthToken] = useState('')
   const [view, setView] = useState<View>('blog')
   const [editingPost, setEditingPost] = useState<Post | null>(null)
   const [searchSlug, setSearchSlug] = useState('')
   const [foundPost, setFoundPost] = useState<Post | null>(null)
   const [suggestions, setSuggestions] = useState<string[]>([])
+  const [autocompleteSuggestions, setAutocompleteSuggestions] = useState<string[]>([])
   const [searchError, setSearchError] = useState('')
+  const [relatedSlug, setRelatedSlug] = useState('')
+  const [relatedPosts, setRelatedPosts] = useState<RelatedPost[]>([])
+  const [relatedError, setRelatedError] = useState('')
 
   useEffect(() => {
     fetch(`${API_URL}/posts`)
@@ -333,12 +363,16 @@ export default function App() {
 
   const filtered = activeCategory === 'All' ? posts : posts.filter(p => p.category === activeCategory)
 
-  function handleLogin(user: User) { setCurrentUser(user); setView('blog') }
-  function handleLogout() { setCurrentUser(null); setEditingPost(null); setView('blog') }
+  function handleLogin(user: User, token: string) { setCurrentUser(user); setAuthToken(token); setView('blog') }
+  function handleRegister(user: User) { setCurrentUser(user); setView('login') }
+  function handleLogout() { setCurrentUser(null); setAuthToken(''); setEditingPost(null); setView('blog') }
   async function handleAddPost(post: ApiPost) {
     const response = await fetch(`${API_URL}/posts`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
       body: JSON.stringify(post),
     })
 
@@ -355,6 +389,26 @@ export default function App() {
     setView('edit-post')
   }
 
+  async function handleSearchInput(value: string) {
+    setSearchSlug(value)
+
+    const prefix = value.trim()
+    if (!prefix) {
+      setAutocompleteSuggestions([])
+      return
+    }
+
+    try {
+      const response = await fetch(`${API_URL}/posts/autocomplete?prefix=${encodeURIComponent(prefix)}`)
+      if (!response.ok) throw new Error('Failed to load autocomplete suggestions')
+
+      const data: string[] = await response.json()
+      setAutocompleteSuggestions(data)
+    } catch {
+      setAutocompleteSuggestions([])
+    }
+  }
+
   async function handleSlugSearch(e: React.FormEvent) {
     e.preventDefault()
 
@@ -363,11 +417,12 @@ export default function App() {
 
     setFoundPost(null)
     setSuggestions([])
+    setAutocompleteSuggestions([])
     setSearchError('')
 
     const response = await fetch(`${API_URL}/posts/${slug}`, {
       headers: {
-        Authorization: 'Bearer secrettoken',
+        Authorization: `Bearer ${authToken}`,
       },
     })
 
@@ -387,6 +442,25 @@ export default function App() {
     setSearchError('Search failed.')
   }
 
+  async function handleLoadRelated(post: Post) {
+    setRelatedSlug(post.slug)
+    setRelatedPosts([])
+    setRelatedError('')
+
+    try {
+      const response = await fetch(`${API_URL}/posts/${post.slug}/related`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      })
+
+      if (!response.ok) throw new Error('Failed to load related posts')
+
+      const data: RelatedPost[] = await response.json()
+      setRelatedPosts(data)
+    } catch {
+      setRelatedError('Related posts are unavailable.')
+    }
+  }
+
   async function handleUpdatePost(post: ApiPost) {
     const updatePostRequest: UpdatePostRequest = {
       title: post.title,
@@ -399,7 +473,7 @@ export default function App() {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer secrettoken',
+        Authorization: `Bearer ${authToken}`,
       },
       body: JSON.stringify(updatePostRequest),
     })
@@ -415,10 +489,10 @@ export default function App() {
   }
 
   if (view === 'login') return <LoginForm onLogin={handleLogin} onSwitch={() => setView('register')} />
-  if (view === 'register') return <RegisterForm onRegister={handleLogin} onSwitch={() => setView('login')} />
-  if (view === 'new-post' && currentUser) return <PostForm author={currentUser.name} onSave={handleAddPost} onCancel={() => setView('blog')} />
+  if (view === 'register') return <RegisterForm onRegister={handleRegister} onSwitch={() => setView('login')} />
+  if (view === 'new-post' && currentUser) return <PostForm author={currentUser.email} onSave={handleAddPost} onCancel={() => setView('blog')} />
   if (view === 'edit-post' && currentUser && editingPost) {
-    return <PostForm author={currentUser.name} initialPost={editingPost} onSave={handleUpdatePost} onCancel={() => { setEditingPost(null); setView('blog') }} />
+    return <PostForm author={currentUser.email} initialPost={editingPost} onSave={handleUpdatePost} onCancel={() => { setEditingPost(null); setView('blog') }} />
   }
 
   return (
@@ -431,7 +505,7 @@ export default function App() {
           <div className="flex items-center gap-3">
             {currentUser ? (
               <>
-                <span className="text-xs text-gray-400 hidden sm:block">{currentUser.name}</span>
+                <span className="text-xs text-gray-400 hidden sm:block">{currentUser.username}</span>
                 <button
                   onClick={() => setView('new-post')}
                   className="text-xs font-semibold bg-green-500 hover:bg-green-600 text-white px-4 py-1.5 rounded transition-colors"
@@ -467,7 +541,7 @@ export default function App() {
           <input
             type="text"
             value={searchSlug}
-            onChange={e => setSearchSlug(e.target.value)}
+            onChange={e => handleSearchInput(e.target.value)}
             placeholder="Find an article by slug"
             className="flex-1 border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:border-green-500 transition-colors"
           />
@@ -475,6 +549,24 @@ export default function App() {
             Search
           </button>
         </form>
+
+        {autocompleteSuggestions.length > 0 && (
+          <div className="mb-8 flex flex-wrap gap-2">
+            {autocompleteSuggestions.map(slug => (
+              <button
+                key={slug}
+                type="button"
+                onClick={() => {
+                  setSearchSlug(slug)
+                  setAutocompleteSuggestions([])
+                }}
+                className="text-xs font-medium text-green-600 border border-green-200 rounded px-3 py-1 hover:border-green-500 transition-colors"
+              >
+                {slug}
+              </button>
+            ))}
+          </div>
+        )}
 
         {(foundPost || searchError) && (
           <div className="mb-8 border border-gray-200 rounded p-4">
@@ -508,6 +600,28 @@ export default function App() {
                   <p className="text-xs text-gray-400">No similar slugs found.</p>
                 )}
               </>
+            )}
+          </div>
+        )}
+
+        {(relatedSlug || relatedError) && (
+          <div className="mb-8 border border-gray-200 rounded p-4">
+            <p className="text-xs font-semibold text-green-500 uppercase tracking-wide mb-3">
+              Related posts{relatedSlug ? ` for ${relatedSlug}` : ''}
+            </p>
+            {relatedError ? (
+              <p className="text-sm text-gray-500">{relatedError}</p>
+            ) : relatedPosts.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                {relatedPosts.map(post => (
+                  <div key={post.slug} className="flex items-center justify-between gap-3 text-sm">
+                    <span className="font-medium text-black">{post.title}</span>
+                    <span className="text-xs text-gray-400">{post.similarity.toFixed(2)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-gray-500">No related posts found.</p>
             )}
           </div>
         )}
@@ -546,14 +660,22 @@ export default function App() {
               <p className="text-sm text-gray-500 leading-relaxed mb-3">{post.excerpt}</p>
               <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-gray-400">{post.author}</p>
-                {currentUser && (
+                <div className="flex items-center gap-2">
                   <button
-                    onClick={() => startEditing(post)}
+                    onClick={() => handleLoadRelated(post)}
                     className="text-xs font-medium text-gray-500 border border-gray-300 rounded px-3 py-1 hover:border-green-500 hover:text-green-600 transition-colors"
                   >
-                    Edit
+                    Related
                   </button>
-                )}
+                  {currentUser?.email === post.author && (
+                    <button
+                      onClick={() => startEditing(post)}
+                      className="text-xs font-medium text-gray-500 border border-gray-300 rounded px-3 py-1 hover:border-green-500 hover:text-green-600 transition-colors"
+                    >
+                      Edit
+                    </button>
+                  )}
+                </div>
               </div>
             </article>
           ))}

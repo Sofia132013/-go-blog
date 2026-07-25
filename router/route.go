@@ -14,8 +14,9 @@ func NewRouter() *http.ServeMux {
 	// register the handler functions for each route
 	mux.HandleFunc("POST /register", handler.RegisterUser)
 	mux.HandleFunc("POST /login", handler.LoginUser)
-	mux.HandleFunc("POST /posts", handler.CreatePost)
+	mux.HandleFunc("POST /posts", middleware.Auth(handler.CreatePost))
 	mux.HandleFunc("GET /posts", handler.GetPosts)
+	mux.HandleFunc("GET /posts/autocomplete", handler.AutocompleteHandler)
 	mux.HandleFunc("GET /posts/{slug}", middleware.Auth(handler.GetPostBySlug))
 	mux.HandleFunc("PUT /posts/{slug}", middleware.Auth(handler.UpdatePost))
 	mux.HandleFunc("DELETE /posts/{slug}", middleware.Auth(handler.DeletePost))

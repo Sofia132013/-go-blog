@@ -13,11 +13,13 @@ import (
 
 
 var allPosts = make(map[string]model.Post)
-var allUsers = make(map[string]model.User)
+var usersByEmail = make(map[string]model.User)
+var sessionsByToken = make(map[string]string)
 
 // mutex protects the map from simultaneous access
 var postsMutex sync.RWMutex 
 var usersMutex sync.RWMutex
+var sessionsMutex sync.RWMutex
 
 // sends any value as a json response
 func writeJSONResponse(w http.ResponseWriter, statusCode int, data any) {
@@ -54,12 +56,12 @@ func RegisterUser(w http.ResponseWriter, r *http.Request) {
 	usersMutex.Lock()
 	defer usersMutex.Unlock()
 	
-	if _, exists := allUsers[user.Username]; exists {
-		http.Error(w, "User already exists", http.StatusConflict)
+	if _, exists := usersByEmail[user.Email]; exists {
+		http.Error(w, "User with this email already exists", http.StatusConflict)
 		return
 	}
 
-	allUsers[user.Username] = user
+	usersByEmail[user.Email] = user
 	writeJSONResponse(w, http.StatusCreated, user)
 }
 
@@ -75,7 +77,7 @@ func LoginUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	usersMutex.RLock()
-	user, exists := allUsers[loginData.Username]
+	user, exists := usersByEmail[loginData.Email]
 	usersMutex.RUnlock()
 
 	if !exists || user.Password != loginData.Password {
@@ -83,12 +85,27 @@ func LoginUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	token := "token-" + user.Email
+
+	sessionsMutex.Lock()
+	sessionsByToken[token] = user.Email
+	sessionsMutex.Unlock()
+
 	writeJSONResponse(w, http.StatusOK, map[string]string{
 		"message": "Login successful",
-		"token":   "secrettoken",
+		"token":   token,
 		"username": user.Username,
 		"email": user.Email,
 	})
+}
+
+func GetEmailFromToken(token string) (string, bool) {
+	sessionsMutex.RLock()
+	email, exists := sessionsByToken[token]
+	sessionsMutex.RUnlock()
+
+	return email, exists
+
 }
 
 func CreatePost(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +116,8 @@ func CreatePost(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(r.Body)
 	// check for unknown fields in the json and return an error if any are found
 	decoder.DisallowUnknownFields()
+
+	currentUserEmail := r.Header.Get("X-User-Email")
 
 	// read json body and save it to the post or return error
 	err := decoder.Decode(&post) 
@@ -111,7 +130,7 @@ func CreatePost(w http.ResponseWriter, r *http.Request) {
 	post.Slug = strings.TrimSpace(post.Slug)
 	post.Title = strings.TrimSpace(post.Title)
 	post.Content = strings.TrimSpace(post.Content)
-	post.Author = strings.TrimSpace(post.Author)
+	post.Author = currentUserEmail
 	post.CreatedAt = time.Now().Format("2006-01-02 15:04")
 
 	// validate required fields
@@ -219,10 +238,16 @@ func UpdatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	currentUserEmail := r.Header.Get("X-User-Email")
+	if currentPost.Author != currentUserEmail {
+	postsMutex.Unlock()
+	http.Error(w, "Forbidden", http.StatusForbidden)
+	return
+}
+
 	currentPost.Title = updatedPost.Title
 	currentPost.Content = updatedPost.Content
 	currentPost.Tags = updatedPost.Tags
-	currentPost.Author = updatedPost.Author
 
 	allPosts[slug] = currentPost
 	postsMutex.Unlock()
@@ -235,12 +260,20 @@ func DeletePost(w http.ResponseWriter, r *http.Request) {
 
 	// lock the map because i going to delete a value
 	postsMutex.Lock()
-	
-	if _, exists := allPosts[slug]; !exists {
+	currentPost, exists := allPosts[slug]
+	if !exists {
 		postsMutex.Unlock()
 		http.Error(w, "Post not found", http.StatusNotFound)
 		return
 	}
+
+	currentUserEmail := r.Header.Get("X-User-Email")
+	if currentPost.Author != currentUserEmail {
+		postsMutex.Unlock()
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	
 
 	delete(allPosts, slug)
 	postsMutex.Unlock()
@@ -339,5 +372,75 @@ func findSimilarSlugs(slug string) []string {
 }
 
 
+// .....
+func NewTrieNode() *model.TrieNode {
+	return &model.TrieNode{
+		Children: make(map[rune]*model.TrieNode),
+	}
+}
 
+func insertSlug(root *model.TrieNode, slug string) {
+
+	current := root
+	for _, char := range slug {
+		if current.Children[char] == nil {
+			current.Children[char] = NewTrieNode()
+		}
+		current = current.Children[char]
+	}
+
+	current.IsEnd = true
+	current.Slug = slug
+}
+
+
+func collectSlugs(node *model.TrieNode) []string {
+
+	results := []string{}
+
+	if node.IsEnd {
+		results = append(results, node.Slug)
+	}
+	
+	for _, child := range node.Children {
+		childResults := collectSlugs(child)
+		results = append(results, childResults...)
+	}
+
+	return results
+
+}
+
+func autocomplete(prefix string) []string {
+	root := NewTrieNode()
+	postsMutex.RLock()
+	for slug := range allPosts {
+		insertSlug(root, slug)
+	}
+	postsMutex.RUnlock()
+
+	current := root
+	for _, char := range prefix {
+		next := current.Children[char]
+		if next == nil {
+			return []string{}
+		}
+		current = next
+	}
+
+	results := collectSlugs(current)
+	return results
+}
+
+
+func AutocompleteHandler(w http.ResponseWriter, r *http.Request) {
+	prefix := strings.TrimSpace(r.URL.Query().Get("prefix"))
+	if prefix == "" {
+		http.Error(w, "Missing prefix parameter", http.StatusBadRequest)
+		return
+	}
+
+	suggestions := autocomplete(prefix)
+	writeJSONResponse(w, http.StatusOK, suggestions)
+}
 

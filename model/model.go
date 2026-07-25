@@ -27,3 +27,9 @@ type NotFoundSlug struct {
 	Suggestions []string `json:"suggestions"`
 }
 
+type TrieNode struct {
+	Children map[rune]*TrieNode // map of child nodes for each character
+	IsEnd    bool
+	Slug     string
+}
+
