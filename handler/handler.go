@@ -372,20 +372,32 @@ func findSimilarSlugs(slug string) []string {
 }
 
 
-// .....
+// creates new one empty node of the Trie
+
 func NewTrieNode() *model.TrieNode {
 	return &model.TrieNode{
+		// create an empty map to add child nodes
 		Children: make(map[rune]*model.TrieNode),
 	}
 }
 
+// adds one complete slug to the Trie
+
 func insertSlug(root *model.TrieNode, slug string) {
 
 	current := root
+
+	// go through the slug one character at a time
 	for _, char := range slug {
+
+		// check if a child node for this character already exists
 		if current.Children[char] == nil {
+
+			// if node dosen't exist, create a new empty node fo it 
 			current.Children[char] = NewTrieNode()
 		}
+
+		// move to the child node for this character
 		current = current.Children[char]
 	}
 
@@ -393,17 +405,24 @@ func insertSlug(root *model.TrieNode, slug string) {
 	current.Slug = slug
 }
 
-
+// finds every complete slug below the given Trie node
 func collectSlugs(node *model.TrieNode) []string {
 
+	// contain all slugs found below the current node
 	results := []string{}
 
+	// complete slug finishes at the current node
 	if node.IsEnd {
 		results = append(results, node.Slug)
 	}
 	
+	// visit every child node
 	for _, child := range node.Children {
+		
+		// collect all complete slugs stored below this child node
 		childResults := collectSlugs(child)
+
+		// every slug from childResults to the main results slice
 		results = append(results, childResults...)
 	}
 
@@ -411,35 +430,55 @@ func collectSlugs(node *model.TrieNode) []string {
 
 }
 
+// returns all existing post slugs that start with the given prefix
 func autocomplete(prefix string) []string {
+
 	root := NewTrieNode()
 	postsMutex.RLock()
+
+	// add every existing slug to the Trie
+
 	for slug := range allPosts {
 		insertSlug(root, slug)
 	}
+
 	postsMutex.RUnlock()
 
 	current := root
+
 	for _, char := range prefix {
+
+		// try to find the child node for the current prefix character
 		next := current.Children[char]
+
+		// if  branch doesn't exist 
 		if next == nil {
 			return []string{}
 		}
+
+		// move to the next node and continue with the next prefix character
 		current = next
 	}
 
+	//final character of the prefix
 	results := collectSlugs(current)
+
 	return results
 }
 
 
 func AutocompleteHandler(w http.ResponseWriter, r *http.Request) {
+
+	// read prefix query parameter from (Ep: /posts/autocomplete?prefix=go)
+	// the value will be "go"
 	prefix := strings.TrimSpace(r.URL.Query().Get("prefix"))
+
 	if prefix == "" {
 		http.Error(w, "Missing prefix parameter", http.StatusBadRequest)
 		return
 	}
 
+	// find all existing slugs that start with prefix
 	suggestions := autocomplete(prefix)
 	writeJSONResponse(w, http.StatusOK, suggestions)
 }
