@@ -451,7 +451,7 @@ func autocomplete(prefix string) []string {
 		// try to find the child node for the current prefix character
 		next := current.Children[char]
 
-		// if  branch doesn't exist 
+		// return empty list because there are no child node for this character
 		if next == nil {
 			return []string{}
 		}
